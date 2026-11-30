@@ -26,6 +26,7 @@ export const TruncatedText = React.forwardRef<HTMLElement, TruncatedTextProps>((
     []
   );
 
+  // Wrapping the text in a tooltip, or unwrapping it, replaces its element, so the observer has to follow it.
   useEffect(() => {
     const { current } = internalRef;
     if (current) {
@@ -34,7 +35,7 @@ export const TruncatedText = React.forwardRef<HTMLElement, TruncatedTextProps>((
     return () => {
       resizeObserver.disconnect();
     };
-  }, [setIsOverflowing, resizeObserver]);
+  }, [isOverflowing, resizeObserver]);
 
   const [textContent, setTextContent] = useState('');
   // we intentionally want to update the state on every render to ensure the
