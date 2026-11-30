@@ -10,6 +10,7 @@ import { Trans } from '@grafana/i18n';
 import { locationSearchToObject, locationService, useScopes } from '@grafana/runtime';
 import {
   useFlagGrafanaMegaMenuPeekAndDock,
+  useFlagGrafanaMegaMenuResizable,
   useFlagGrafanaScopesDashboardsMegaMenu,
   useFlagGrafanaVisualDesignRefresh,
 } from '@grafana/runtime/internal';
@@ -31,7 +32,9 @@ import {
   MIN_EXTENSION_SIDEBAR_WIDTH,
 } from './ExtensionSidebar/constants';
 import { LazyFeatureControlFloating } from './FeatureControl/LazyFeatureControl';
-import { MegaMenu, MENU_WIDTH } from './MegaMenu/MegaMenu';
+import { MegaMenu } from './MegaMenu/MegaMenu';
+import { FIXED_MENU_WIDTH, MENU_WIDTH, SCOPES_PANEL_WIDTH } from './MegaMenu/menuWidth';
+import { useApplyMegaMenuWidth } from './MegaMenu/useApplyMegaMenuWidth';
 import { useMegaMenuFocusHelper } from './MegaMenu/utils';
 import { PageAreaEndsAboveDockContext } from './PageAreaEnd';
 import { ReturnToPrevious } from './ReturnToPrevious/ReturnToPrevious';
@@ -53,6 +56,8 @@ export function AppChrome({ children }: Props) {
   const visualRefreshEnabled = useFlagGrafanaVisualDesignRefresh();
   const scopesMegaMenuEnabled = useFlagGrafanaScopesDashboardsMegaMenu();
   const megaMenuPeekAndDock = useFlagGrafanaMegaMenuPeekAndDock();
+  useApplyMegaMenuWidth();
+  const menuWidth = useFlagGrafanaMegaMenuResizable() ? MENU_WIDTH : FIXED_MENU_WIDTH;
   const {
     isOpen: isExtensionSidebarOpen,
     extensionSidebarWidth,
@@ -82,7 +87,7 @@ export function AppChrome({ children }: Props) {
 
   // How far the page content starts from the window's left edge: past the docked nav and the scopes dashboards,
   // matching `pageContainerMenuDocked*`. A left-docked sidebar sits there.
-  const navOffset = ['0px', MENU_WIDTH, `calc(${MENU_WIDTH} * 2)`][
+  const navOffset = ['0px', menuWidth, `calc(${menuWidth} + ${SCOPES_PANEL_WIDTH})`][
     Number(menuDockedAndOpen) + Number(isScopesDashboardsOpen)
   ];
 
@@ -90,7 +95,7 @@ export function AppChrome({ children }: Props) {
   const fitsSidePanel = useMediaQueryMinWidth('md');
   const showSidePanel = Boolean(state.sidePanel && fitsSidePanel && !state.chromeless && !isScopesDashboardsOpen);
   const showCompactSidePanel = Boolean(state.sidePanel && !fitsSidePanel && !state.chromeless);
-  const styles = useStyles2(getStyles, headerLevels, getChromeHeaderLevelHeight(), visualRefreshEnabled);
+  const styles = useStyles2(getStyles, headerLevels, getChromeHeaderLevelHeight(), visualRefreshEnabled, menuWidth);
   const contentSizeStyles = useStyles2(
     getContentSizeStyles,
     extensionSidebarWidth,
@@ -356,7 +361,13 @@ function useResponsiveDockedMegaMenu(chrome: AppChromeService) {
   }, [isLargeScreen, chrome, dockedMenuLocalStorageState]);
 }
 
-const getStyles = (theme: GrafanaTheme2, headerLevels: number, headerHeight: number, visualRefreshEnabled: boolean) => {
+const getStyles = (
+  theme: GrafanaTheme2,
+  headerLevels: number,
+  headerHeight: number,
+  visualRefreshEnabled: boolean,
+  menuWidth: string
+) => {
   // The chrome draws the right half of the card, so it is there while a lazy page is still loading.
   // The page's own card is flattened to sit inside it.
   const pageCardJoinedToNav = {
@@ -409,7 +420,7 @@ const getStyles = (theme: GrafanaTheme2, headerLevels: number, headerHeight: num
       height: '100%',
       position: 'fixed',
       top: 0,
-      width: MENU_WIDTH,
+      width: menuWidth,
       zIndex: 2,
 
       [theme.breakpoints.up('xl')]: {
@@ -424,10 +435,10 @@ const getStyles = (theme: GrafanaTheme2, headerLevels: number, headerHeight: num
     }),
     scopesDashboardsContainerDocked: css(
       {
-        left: MENU_WIDTH,
+        left: menuWidth,
       },
       visualRefreshEnabled && {
-        left: `calc(${MENU_WIDTH} + ${theme.spacing(0.5)})`,
+        left: `calc(${menuWidth} + ${theme.spacing(0.5)})`,
       }
     ),
     topNav: css({
@@ -440,7 +451,7 @@ const getStyles = (theme: GrafanaTheme2, headerLevels: number, headerHeight: num
       flexDirection: 'column',
     }),
     topNavMenuDocked: css({
-      left: MENU_WIDTH,
+      left: menuWidth,
     }),
     panes: css({
       display: 'flex',
@@ -502,10 +513,10 @@ const getStyles = (theme: GrafanaTheme2, headerLevels: number, headerHeight: num
     ),
     sidePanelContainerDocked: css(
       {
-        left: MENU_WIDTH,
+        left: menuWidth,
       },
       visualRefreshEnabled && {
-        left: `calc(${MENU_WIDTH} + ${theme.spacing(0.5)})`,
+        left: `calc(${menuWidth} + ${theme.spacing(0.5)})`,
       }
     ),
     pageContainerSidePanel: css(
@@ -520,19 +531,19 @@ const getStyles = (theme: GrafanaTheme2, headerLevels: number, headerHeight: num
     ),
     pageContainerSidePanelDocked: css(
       {
-        paddingLeft: `calc(${MENU_WIDTH} + ${SIDE_PANEL_WIDTH})`,
+        paddingLeft: `calc(${menuWidth} + ${SIDE_PANEL_WIDTH})`,
       },
       visualRefreshEnabled && {
-        paddingLeft: `calc(${MENU_WIDTH} + ${SIDE_PANEL_WIDTH} + ${theme.spacing(0.5)})`,
-        ...pageCardFrame(`calc(${MENU_WIDTH} + ${SIDE_PANEL_WIDTH} + ${theme.spacing(0.5)})`),
+        paddingLeft: `calc(${menuWidth} + ${SIDE_PANEL_WIDTH} + ${theme.spacing(0.5)})`,
+        ...pageCardFrame(`calc(${menuWidth} + ${SIDE_PANEL_WIDTH} + ${theme.spacing(0.5)})`),
         '& [data-page-card]': pageCardJoinedToNav,
       }
     ),
     pageContainerMenuDocked: css({
-      paddingLeft: MENU_WIDTH,
+      paddingLeft: menuWidth,
     }),
     pageContainerMenuDockedScopes: css({
-      paddingLeft: `calc(${MENU_WIDTH} * 2)`,
+      paddingLeft: `calc(${menuWidth} + ${SCOPES_PANEL_WIDTH})`,
     }),
     pageContainer: css({
       label: 'page-container',

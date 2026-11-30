@@ -8,12 +8,14 @@ import { selectors } from '@grafana/e2e-selectors';
 import { t, Trans } from '@grafana/i18n';
 import {
   useFlagGrafanaMegaMenuPeekAndDock,
+  useFlagGrafanaMegaMenuResizable,
   useFlagGrafanaScopesDashboardsMegaMenu,
   useFlagGrafanaVisualDesignRefresh,
 } from '@grafana/runtime/internal';
 import { ErrorBoundaryAlert, ScrollContainer, Text, useStyles2, Button, IconButton } from '@grafana/ui';
 import { useDragAndDrop } from '@grafana/ui/internal';
 import { useGrafana } from 'app/core/context/GrafanaContext';
+import { useMediaQueryMinWidth } from 'app/core/hooks/useMediaQueryMinWidth';
 import { ScopesDashboardsMegaMenuSection } from 'app/features/scopes/dashboards/ScopesDashboardsMegaMenuSection';
 
 import { MegaMenuCustomiseControls } from './MegaMenuCustomiseControls';
@@ -21,12 +23,12 @@ import { MegaMenuExtensionPoint } from './MegaMenuExtensionPoint';
 import { DOCK_MENU_BUTTON_ID, MegaMenuHeader } from './MegaMenuHeader';
 import { MegaMenuItem } from './MegaMenuItem';
 import { MegaMenuPinnedItem } from './MegaMenuPinnedItem';
+import { MegaMenuResizeHandle } from './MegaMenuResizeHandle';
 import { useMegaMenuSectionExtension } from './MegaMenuSectionExtensionPoint';
 import { MegaMenuSkeleton } from './MegaMenuSkeleton';
 import { useNavCustomization } from './hooks';
+import { MENU_WIDTH } from './menuWidth';
 import { useMegaMenuSectionCollapsed, useMegaMenuSectionSplitter } from './useMegaMenuSectionSplitter';
-
-export const MENU_WIDTH = '320px';
 
 export interface Props extends DOMAttributes {
   onClose: () => void;
@@ -77,6 +79,8 @@ export const MegaMenu = memo(
     );
 
     const peekAndDock = useFlagGrafanaMegaMenuPeekAndDock();
+    const resizable = useFlagGrafanaMegaMenuResizable();
+    const fitsResize = useMediaQueryMinWidth('md');
     const showFooter = editMode || (canCustomise && !isLoading) || !peekAndDock;
 
     const handleDockedMenu = () => {
@@ -266,6 +270,9 @@ export const MegaMenu = memo(
     return (
       <div data-testid={selectors.components.NavMenu.Menu} ref={ref} {...restProps}>
         <MegaMenuHeader handleDockedMenu={handleDockedMenu} onClose={onClose} />
+        {resizable && fitsResize && (
+          <MegaMenuResizeHandle width={state.megaMenuWidth} onWidthChange={chrome.setMegaMenuWidth} />
+        )}
         <nav className={cx(styles.content, state.megaMenuDocked && styles.contentDocked)} aria-label={navLabel}>
           <div {...containerProps}>
             <div {...navProps}>
@@ -400,6 +407,7 @@ const getStyles = (theme: GrafanaTheme2, visualRefreshEnabled: boolean) => {
       flexDirection: 'column',
       listStyleType: 'none',
       padding: theme.spacing(1, 1, 2, 1),
+      // The menu's width, not 100%: the scroll area is as wide as its widest label, so rows would not truncate.
       [theme.breakpoints.up('md')]: {
         width: MENU_WIDTH,
       },

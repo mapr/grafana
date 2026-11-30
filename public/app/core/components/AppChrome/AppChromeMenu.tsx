@@ -8,12 +8,17 @@ import CSSTransition from 'react-transition-group/CSSTransition';
 import { type GrafanaTheme2 } from '@grafana/data';
 import { selectors } from '@grafana/e2e-selectors';
 import { t } from '@grafana/i18n';
-import { useFlagGrafanaMegaMenuPeekAndDock, useFlagGrafanaVisualDesignRefresh } from '@grafana/runtime/internal';
+import {
+  useFlagGrafanaMegaMenuPeekAndDock,
+  useFlagGrafanaMegaMenuResizable,
+  useFlagGrafanaVisualDesignRefresh,
+} from '@grafana/runtime/internal';
 import { getPortalContainer, useStyles2, useTheme2 } from '@grafana/ui';
 import { MEGA_MENU_TOGGLE_ID } from 'app/core/constants';
 import { useGrafana } from 'app/core/context/GrafanaContext';
 
-import { MegaMenu, MENU_WIDTH } from './MegaMenu/MegaMenu';
+import { MegaMenu } from './MegaMenu/MegaMenu';
+import { FIXED_MENU_WIDTH, MENU_WIDTH } from './MegaMenu/menuWidth';
 import { MEGA_MENU_OVERLAY_ID } from './MegaMenu/utils';
 import { getChromeHeaderLevelHeight } from './TopBar/useChromeHeaderHeight';
 
@@ -29,13 +34,19 @@ export function AppChromeMenu({}: Props) {
   const theme = useTheme2();
   const visualRefreshEnabled = useFlagGrafanaVisualDesignRefresh();
   const peekAndDock = useFlagGrafanaMegaMenuPeekAndDock();
+  const resizable = useFlagGrafanaMegaMenuResizable();
   const { chrome } = useGrafana();
   const state = chrome.useState();
 
   const ref = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
   const animationSpeed = theme.transitions.duration.shortest;
-  const animationStyles = useStyles2(getAnimStyles, animationSpeed, visualRefreshEnabled);
+  const animationStyles = useStyles2(
+    getAnimStyles,
+    animationSpeed,
+    visualRefreshEnabled,
+    resizable ? MENU_WIDTH : FIXED_MENU_WIDTH
+  );
 
   const isOpen = state.megaMenuOpen && !state.megaMenuDocked;
   const isPeek = Boolean(state.megaMenuPeek);
@@ -191,7 +202,12 @@ const getStyles = (theme: GrafanaTheme2, visualRefreshEnabled: boolean) => {
   };
 };
 
-const getAnimStyles = (theme: GrafanaTheme2, animationDuration: number, visualRefreshEnabled: boolean) => {
+const getAnimStyles = (
+  theme: GrafanaTheme2,
+  animationDuration: number,
+  visualRefreshEnabled: boolean,
+  menuWidth: string
+) => {
   const commonTransition = {
     [theme.transitions.handleMotion('no-preference')]: {
       transitionDuration: `${animationDuration}ms`,
@@ -221,7 +237,7 @@ const getAnimStyles = (theme: GrafanaTheme2, animationDuration: number, visualRe
     [theme.breakpoints.up('md')]: {
       borderRight: visualRefreshEnabled ? undefined : `1px solid ${theme.colors.border.weak}`,
       boxShadow: theme.shadows.z3,
-      width: MENU_WIDTH,
+      width: menuWidth,
     },
   };
 
