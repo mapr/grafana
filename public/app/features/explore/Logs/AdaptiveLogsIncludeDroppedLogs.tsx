@@ -27,9 +27,9 @@ type RenderedLogsWindow = {
 /**
  * A callback for an external component to include additional logs into the view.
  */
-type IncludeAdditionalLogs = (frames: DataFrame[]) => Promise<IncludeAdditionalLogsResult>;
+export type IncludeAdditionalLogs = (frames: DataFrame[]) => Promise<IncludeAdditionalLogsResult>;
 
-type IncludeAdditionalLogsResult = {
+export type IncludeAdditionalLogsResult = {
   addedUniqueLogs: number;
   totalUniqueLogs: number;
 };
