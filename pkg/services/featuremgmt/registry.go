@@ -3534,6 +3534,14 @@ var (
 			Expression:  "false",
 		},
 		{
+			Name:        "grafana.megaMenuResizable",
+			Description: "Lets users resize the mega menu by dragging a handle on its edge",
+			Stage:       FeatureStageExperimental,
+			Generate:    Generate{React: true},
+			Owner:       grafanaFrontendNavigation,
+			Expression:  "false",
+		},
+		{
 			Name:        "grafana.otelLogDetails",
 			Description: "Enables a new version of log details optimized for displaying OTel logs",
 			Stage:       FeatureStageExperimental,
