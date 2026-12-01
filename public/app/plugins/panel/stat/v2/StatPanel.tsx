@@ -69,11 +69,11 @@ export const StatPanel = memo(
             className={targetClassName}
             renderChart={
               sparkline &&
-              ((chartSize) => (
+              ((box) => (
                 <StatChart
                   sparkline={sparkline}
-                  width={chartSize.width}
-                  height={chartSize.height}
+                  width={box.width}
+                  height={box.height}
                   color={chartColor}
                   showArea={options.graphMode === BigValueGraphMode.Area}
                   showAxes={size === 'large'}
@@ -88,6 +88,7 @@ export const StatPanel = memo(
                   color={getComparisonColor(input.percentChange, options.percentChangeColorMode, value, theme)}
                   size={size}
                   showBasis={comparison.form === 'full'}
+                  inline={size === 'small'}
                 />
               )
             }
