@@ -17,6 +17,10 @@ import { DataLinksContextMenu, useTheme2 } from '@grafana/ui';
 import { type DataLinksContextMenuApi } from '@grafana/ui/internal';
 
 import { VizRepeater, type VizRepeaterRenderValueProps } from './VizRepeater/VizRepeater';
+import { ComparisonBadge } from './comparison/ComparisonBadge';
+import { getComparisonContent, resolveComparison } from './comparison/comparison';
+import { getComparisonColor, getComparisonLabels } from './comparison/comparisonLabels';
+import { getComparisonInput } from './comparison/getComparisonInput';
 import { getInterTightFontStyles } from './fonts';
 import { StatLayout } from './layout/StatLayout';
 import { resolveLayout, resolveSize } from './layout/typeSpec';
@@ -26,6 +30,7 @@ const interTightFontStyles = getInterTightFontStyles();
 
 export const StatPanel = memo(
   ({
+    timeRange,
     options,
     fieldConfig,
     data,
@@ -45,6 +50,8 @@ export const StatPanel = memo(
         const { value, width, height } = valueProps;
         const { openMenu, targetClassName } = menuProps;
         const size = resolveSize(options.size);
+        const comparison = resolveComparison(options, size);
+        const input = comparison.form === 'off' ? undefined : getComparisonInput(value, theme, timeZone, timeRange);
 
         return (
           <StatLayout
@@ -55,10 +62,20 @@ export const StatPanel = memo(
             height={height}
             onClick={openMenu}
             className={targetClassName}
+            comparison={
+              input && (
+                <ComparisonBadge
+                  content={getComparisonContent(input, comparison.value, getComparisonLabels())}
+                  color={getComparisonColor(input.percentChange, options.percentChangeColorMode, value, theme)}
+                  size={size}
+                  showBasis={comparison.form === 'full'}
+                />
+              )
+            }
           />
         );
       },
-      [options]
+      [options, theme, timeZone, timeRange]
     );
 
     const renderValue = useCallback(
@@ -111,7 +128,7 @@ export const StatPanel = memo(
         theme,
         data: data.series,
         sparkline: options.graphMode !== BigValueGraphMode.None,
-        percentChange: options.showPercentChange,
+        percentChange: resolveComparison(options, resolveSize(options.size)).form !== 'off',
         timeZone,
       });
     }, [data, fieldConfig, theme, options, replaceVariables, timeZone]);
