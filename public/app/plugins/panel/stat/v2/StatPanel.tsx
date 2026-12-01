@@ -1,3 +1,4 @@
+import { Global } from '@emotion/react';
 import { isNumber } from 'lodash';
 import { memo, useCallback, type JSX } from 'react';
 
@@ -19,6 +20,9 @@ import { type Options } from '../panelcfg.gen';
 
 import { BigValue } from './BigValue/BigValue';
 import { VizRepeater, type VizRepeaterRenderValueProps } from './VizRepeater/VizRepeater';
+import { getInterTightFontStyles } from './fonts';
+
+const interTightFontStyles = getInterTightFontStyles();
 
 export const StatPanel = memo(
   ({
@@ -136,18 +140,21 @@ export const StatPanel = memo(
     }, [data, fieldConfig, theme, options, replaceVariables, timeZone]);
 
     return (
-      <VizRepeater
-        getValues={getValues}
-        getAlignmentFactors={getDisplayValueAlignmentFactors}
-        renderValue={renderValue}
-        width={width}
-        height={height}
-        source={data}
-        itemSpacing={3}
-        renderCounter={renderCounter}
-        autoGrid={true}
-        orientation={options.orientation}
-      />
+      <>
+        <Global styles={interTightFontStyles} />
+        <VizRepeater
+          getValues={getValues}
+          getAlignmentFactors={getDisplayValueAlignmentFactors}
+          renderValue={renderValue}
+          width={width}
+          height={height}
+          source={data}
+          itemSpacing={3}
+          renderCounter={renderCounter}
+          autoGrid={true}
+          orientation={options.orientation}
+        />
+      </>
     );
   }
 );
