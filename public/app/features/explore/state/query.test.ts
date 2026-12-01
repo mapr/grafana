@@ -1,5 +1,5 @@
 import { snakeCase } from 'lodash';
-import { EMPTY, interval, Observable, of } from 'rxjs';
+import { EMPTY, interval, Observable, of, Subject, type Unsubscribable } from 'rxjs';
 import { thunkTester } from 'test/core/thunk/thunkTester';
 import { assertIsDefined } from 'test/helpers/asserts';
 
@@ -10,11 +10,13 @@ import {
   type DataSourceJsonData,
   type DataSourcePluginMeta,
   type DataSourceWithSupplementaryQueriesSupport,
+  FieldType,
   LoadingState,
   type LogRowModel,
   MutableDataFrame,
   type RawTimeRange,
   SupplementaryQueryType,
+  toDataFrame,
 } from '@grafana/data';
 import { type DataQuery, type DataSourceRef } from '@grafana/schema';
 import config from 'app/core/config';
@@ -78,6 +80,10 @@ const { testRange, defaultInitialState } = createDefaultInitialState();
 
 const exploreId = 'left';
 const cleanUpMock = jest.fn();
+// dataFrameToLogsModel is auto-mocked file-wide; these tests control its return value directly.
+const stubLogsFrame = { refId: 'A', fields: [], length: 0, meta: { preferredVisualisationType: 'logs' as const } };
+// Merge deltas are computed by row identity (rowId), so fixtures need distinct ids, not interchangeable blank rows.
+const mockRow = (rowId: string): LogRowModel => ({ dataFrame: { refId: 'A' }, rowId }) as unknown as LogRowModel;
 const datasources: DataSourceApi[] = [
   {
     name: 'testDs',
@@ -430,9 +436,7 @@ describe('runLoadMoreLogsQueries', () => {
     const { dispatch, getState, query } = setup();
     query.mockReturnValue(of({ data: [newFrame], state: LoadingState.Done }));
 
-    // next() dispatches asynchronously - let the pipeline settle before asserting on the dispatched result.
     await dispatch(runLoadMoreLogsQueries({ exploreId: 'left', absoluteRange: { from: 1_000, to: 20_000 } }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(getState().explore.panes.left!.queryResponse.series).toEqual([newFrame]);
     expect(getState().explore.panes.left!.queryResponse.state).toBe(LoadingState.Done);
@@ -465,10 +469,6 @@ describe('includeAdditionalLogs', () => {
     } as unknown as Partial<StoreState>);
   }
 
-  // dataFrameToLogsModel is auto-mocked file-wide; these tests control its return value directly.
-  const stubLogsFrame = { refId: 'A', fields: [], length: 0, meta: { preferredVisualisationType: 'logs' as const } };
-  // The merge delta is computed by row identity (rowId), so fixtures need distinct ids, not interchangeable blank rows.
-  const mockRow = (rowId: string): LogRowModel => ({ dataFrame: { refId: 'A' }, rowId }) as unknown as LogRowModel;
   const baselineRows = [mockRow('baseline-0'), mockRow('baseline-1')];
 
   function setupWithBaseline() {
@@ -633,85 +633,6 @@ describe('includeAdditionalLogs', () => {
     expect(includedAdditionalLogsCount).toBe(7);
   });
 
-  it('does not let a third call bypass serialization when an earlier call settles and cleans up its chain entry first', async () => {
-    const { dispatch, getState } = setupWithBaseline();
-    const correlationsData = {
-      defaultCorrelationEditorDatasource: undefined,
-      scopedVars: {},
-      showCorrelationEditorLinks: false,
-    };
-
-    // Gate each call's own getCorrelationsData step independently, so we control settle order precisely.
-    function deferred() {
-      let resolve!: () => void;
-      const promise = new Promise<typeof correlationsData>((res) => {
-        resolve = () => res(correlationsData);
-      });
-      return { promise, resolve };
-    }
-    const gateA = deferred();
-    const gateB = deferred();
-    const gateC = deferred();
-    jest
-      .mocked(queryStateUtils.getCorrelationsData)
-      .mockImplementationOnce(() => gateA.promise)
-      .mockImplementationOnce(() => gateB.promise)
-      .mockImplementationOnce(() => gateC.promise);
-
-    const callARows = [...baselineRows, mockRow('a-1')];
-    jest.mocked(dataFrameToLogsModel).mockReturnValueOnce({
-      hasUniqueLabels: false,
-      rows: callARows,
-      meta: [],
-      series: [],
-      queries: [],
-    });
-    // If C raced ahead of B, this would merge against callARows instead, losing B's row from the baseline.
-    const callBRows = [...callARows, mockRow('b-1')];
-    jest.mocked(dataFrameToLogsModel).mockReturnValueOnce({
-      hasUniqueLabels: false,
-      rows: callBRows,
-      meta: [],
-      series: [],
-      queries: [],
-    });
-    jest.mocked(dataFrameToLogsModel).mockReturnValueOnce({
-      hasUniqueLabels: false,
-      rows: [...callBRows, mockRow('c-1')],
-      meta: [],
-      series: [],
-      queries: [],
-    });
-
-    const callA = dispatch(includeAdditionalLogs({ exploreId: 'left', frames: [stubLogsFrame] }));
-    const callB = dispatch(includeAdditionalLogs({ exploreId: 'left', frames: [stubLogsFrame] }));
-    // Let A fully settle (and run its chain cleanup) while B is still blocked on its own gate.
-    gateA.resolve();
-    const resultA = await callA;
-
-    // Dispatched only now - right after A's cleanup ran, but before B has settled.
-    const callC = dispatch(includeAdditionalLogs({ exploreId: 'left', frames: [stubLogsFrame] }));
-    let callCSettled = false;
-    callC.then(() => {
-      callCSettled = true;
-    });
-
-    // Release C's own gate but NOT B's - if the cleanup wrongly dropped B's chain entry, C would run
-    // independently of B and settle here anyway; it must instead stay blocked on B.
-    gateC.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(callCSettled).toBe(false);
-
-    gateB.resolve();
-    const [resultB, resultC] = await Promise.all([callB, callC]);
-
-    expect(resultA).toEqual({ addedUniqueLogs: 1, totalUniqueLogs: 1 });
-    expect(resultB).toEqual({ addedUniqueLogs: 1, totalUniqueLogs: 2 });
-    // C must reflect a merge against B's already-applied result, not a stale baseline from before B ran.
-    expect(resultC).toEqual({ addedUniqueLogs: 1, totalUniqueLogs: 3 });
-    expect(getState().explore.panes.left!.logsResult!.rows.length).toBe(5);
-  });
-
   it('treats every row as new when there is no previous logsResult to diff against', async () => {
     const { dispatch, getState } = configureStore({
       ...defaultInitialState,
@@ -805,6 +726,243 @@ describe('includeAdditionalLogs', () => {
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+});
+
+describe('includeAdditionalLogs / runLoadMoreLogsQueries serialization', () => {
+  function setup() {
+    const query = jest.fn().mockReturnValue(of({ data: [], state: LoadingState.Loading }));
+    const originalFrame = toDataFrame({
+      refId: 'A',
+      meta: { preferredVisualisationType: 'logs' },
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [100] },
+        { name: 'Line', type: FieldType.string, values: ['original line'] },
+        { name: 'labels', type: FieldType.other, values: [{}] },
+      ],
+    });
+    const { dispatch, getState } = configureStore({
+      ...defaultInitialState,
+      explore: {
+        panes: {
+          left: {
+            ...defaultInitialState.explore.panes.left,
+            correlations: [],
+            datasourceInstance: {
+              name: 'loki',
+              type: 'loki',
+              uid: 'loki-uid',
+              query,
+              getRef: () => ({ type: 'loki', uid: 'loki-uid' }),
+              meta: { id: 'loki' },
+            },
+            includedAdditionalLogsCount: 0,
+            queryResponse: {
+              state: LoadingState.Done,
+              request: { intervalMs: 1000 },
+              series: [originalFrame],
+              logsFrames: [{ refId: 'A' }],
+              logsResult: {
+                hasUniqueLabels: false,
+                rows: [mockRow('baseline-0')],
+                queries: [{ refId: 'A', expr: '{job="varlogs"}' }],
+              },
+            },
+          },
+        },
+      },
+    } as unknown as Partial<StoreState>);
+    return { dispatch, getState, query };
+  }
+
+  afterEach(() => {
+    jest.mocked(dataFrameToLogsModel).mockReset();
+  });
+
+  it('combines an includeAdditionalLogs merge and an overlapping loadMore merge, regardless of which settles first', async () => {
+    const { dispatch, getState, query } = setup();
+    jest.mocked(dataFrameToLogsModel).mockReturnValue({ hasUniqueLabels: false, rows: [], queries: [] } as never);
+
+    // Gate includeAdditionalLogs's own correlations step so we can release it in the same tick as loadMore's
+    // fetch below, rather than letting one finish long before the other starts.
+    let resolveIncludeCorrelations!: () => void;
+    const includeCorrelationsGate = new Promise<Awaited<ReturnType<typeof queryStateUtils.getCorrelationsData>>>(
+      (resolve) => {
+        resolveIncludeCorrelations = () =>
+          resolve({ defaultCorrelationEditorDatasource: undefined, scopedVars: {}, showCorrelationEditorLinks: false });
+      }
+    );
+    jest.mocked(queryStateUtils.getCorrelationsData).mockImplementationOnce(() => includeCorrelationsGate);
+
+    const includedFrame = toDataFrame({
+      refId: 'A',
+      meta: { preferredVisualisationType: 'logs' },
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [50] },
+        { name: 'Line', type: FieldType.string, values: ['included line'] },
+        { name: 'labels', type: FieldType.other, values: [{}] },
+      ],
+    });
+    const includeCall = dispatch(includeAdditionalLogs({ exploreId: 'left', frames: [includedFrame] }));
+
+    const loadMoreSubject = new Subject<{ data: unknown[]; state: LoadingState }>();
+    query.mockReturnValueOnce(loadMoreSubject);
+    const loadMoreCall = dispatch(
+      runLoadMoreLogsQueries({ exploreId: 'left', absoluteRange: { from: 1_000, to: 20_000 } })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const loadedFrame = toDataFrame({
+      refId: 'A',
+      meta: { preferredVisualisationType: 'logs' },
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [10] },
+        { name: 'Line', type: FieldType.string, values: ['loaded line'] },
+        { name: 'labels', type: FieldType.other, values: [{}] },
+      ],
+    });
+    // Released together, with no await in between.
+    resolveIncludeCorrelations();
+    loadMoreSubject.next({ data: [loadedFrame], state: LoadingState.Done });
+    loadMoreSubject.complete();
+    await Promise.all([includeCall, loadMoreCall]);
+
+    // Both contributions must survive, regardless of which merge happened to settle last.
+    const lineValues = getState().explore.panes.left!.queryResponse.series[0].fields.find(
+      (f) => f.name === 'Line'
+    )?.values;
+    expect(lineValues).toHaveLength(3);
+    expect(lineValues).toEqual(expect.arrayContaining(['included line', 'loaded line', 'original line']));
+  });
+
+  it("combines loadMore's merge with whatever a fresh query already landed, instead of discarding or regressing it", async () => {
+    const { dispatch, getState, query } = setup();
+    jest.mocked(dataFrameToLogsModel).mockReturnValue({ hasUniqueLabels: false, rows: [], queries: [] } as never);
+
+    const loadMoreSubject = new Subject<{ data: unknown[]; state: LoadingState }>();
+    query.mockReturnValueOnce(loadMoreSubject);
+
+    const loadMoreCall = dispatch(
+      runLoadMoreLogsQueries({ exploreId: 'left', absoluteRange: { from: 1_000, to: 20_000 } })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(query).toHaveBeenCalledTimes(1);
+
+    const lineValuesOf = (series: Array<ReturnType<typeof toDataFrame>>) =>
+      series[0]?.fields.find((f) => f.name === 'Line')?.values;
+
+    // A fresh query starts and fully completes while loadMore's own fetch is still pending.
+    const freshFrame = toDataFrame({
+      refId: 'A',
+      meta: { preferredVisualisationType: 'logs' },
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [200] },
+        { name: 'Line', type: FieldType.string, values: ['fresh query line'] },
+        { name: 'labels', type: FieldType.other, values: [{}] },
+      ],
+    });
+    query.mockReturnValue(of({ data: [freshFrame], state: LoadingState.Done }));
+    await dispatch(runQueries({ exploreId: 'left' }));
+    expect(lineValuesOf(getState().explore.panes.left!.queryResponse.series)).toEqual(['fresh query line']);
+
+    // Only now does loadMore's own, later-arriving fetch resolve.
+    const loadedFrame = toDataFrame({
+      refId: 'A',
+      meta: { preferredVisualisationType: 'logs' },
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [10] },
+        { name: 'Line', type: FieldType.string, values: ['loaded line'] },
+        { name: 'labels', type: FieldType.other, values: [{}] },
+      ],
+    });
+    loadMoreSubject.next({ data: [loadedFrame], state: LoadingState.Done });
+    loadMoreSubject.complete();
+    await loadMoreCall;
+
+    // loadMore read pane state fresh at its own merge turn, so it builds on the fresh query's result.
+    expect(lineValuesOf(getState().explore.panes.left!.queryResponse.series)).toEqual([
+      'loaded line',
+      'fresh query line',
+    ]);
+    expect(getState().explore.panes.left!.logsResultChangeSource).toBe('loadMore');
+  });
+
+  it("does not unsubscribe the main query's own subscription when loadMore runs", async () => {
+    const { dispatch, getState, query } = setup();
+    query.mockReturnValue(of({ data: [], state: LoadingState.Done }));
+    // Simulates a still-active main query subscription - loadMore has no business tearing this down.
+    const unsubscribe = jest.fn();
+    (getState().explore.panes.left as unknown as { querySubscription: Unsubscribable }).querySubscription = {
+      unsubscribe,
+    };
+
+    await dispatch(runLoadMoreLogsQueries({ exploreId: 'left', absoluteRange: { from: 1_000, to: 20_000 } }));
+
+    expect(unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("combines includeAdditionalLogs's merge with whatever a fresh query already landed, instead of discarding or regressing it", async () => {
+    const { dispatch, getState, query } = setup();
+    // Distinct, non-empty rows for each decorate call, so buildIncludedLogsResponse computes a non-zero delta -
+    // same baseline rows for the fresh query's own call (mirrors the setup's own baseline), then +1 for include's.
+    jest
+      .mocked(dataFrameToLogsModel)
+      .mockReturnValueOnce({ hasUniqueLabels: false, rows: [mockRow('baseline-0')], queries: [] } as never)
+      .mockReturnValue({
+        hasUniqueLabels: false,
+        rows: [mockRow('baseline-0'), mockRow('included-1')],
+        queries: [],
+      } as never);
+
+    // Gate includeAdditionalLogs's own correlations step so a fresh query can land while it's paused there.
+    let resolveIncludeCorrelations!: () => void;
+    const includeCorrelationsGate = new Promise<Awaited<ReturnType<typeof queryStateUtils.getCorrelationsData>>>(
+      (resolve) => {
+        resolveIncludeCorrelations = () =>
+          resolve({ defaultCorrelationEditorDatasource: undefined, scopedVars: {}, showCorrelationEditorLinks: false });
+      }
+    );
+    jest.mocked(queryStateUtils.getCorrelationsData).mockImplementationOnce(() => includeCorrelationsGate);
+
+    const includedFrame = toDataFrame({
+      refId: 'A',
+      meta: { preferredVisualisationType: 'logs' },
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [50] },
+        { name: 'Line', type: FieldType.string, values: ['included line'] },
+        { name: 'labels', type: FieldType.other, values: [{}] },
+      ],
+    });
+    const includeCall = dispatch(includeAdditionalLogs({ exploreId: 'left', frames: [includedFrame] }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const lineValuesOf = (series: Array<ReturnType<typeof toDataFrame>>) =>
+      series[0]?.fields.find((f) => f.name === 'Line')?.values;
+
+    // A fresh query starts and fully completes while includeAdditionalLogs is still paused on its own gate.
+    const freshFrame = toDataFrame({
+      refId: 'A',
+      meta: { preferredVisualisationType: 'logs' },
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [200] },
+        { name: 'Line', type: FieldType.string, values: ['fresh query line'] },
+        { name: 'labels', type: FieldType.other, values: [{}] },
+      ],
+    });
+    query.mockReturnValue(of({ data: [freshFrame], state: LoadingState.Done }));
+    await dispatch(runQueries({ exploreId: 'left' }));
+    expect(lineValuesOf(getState().explore.panes.left!.queryResponse.series)).toEqual(['fresh query line']);
+
+    // Only now does includeAdditionalLogs resume.
+    resolveIncludeCorrelations();
+    await includeCall;
+
+    // includeAdditionalLogs read pane state fresh at its own merge turn, so it builds on the fresh query's result.
+    expect(lineValuesOf(getState().explore.panes.left!.queryResponse.series)).toEqual([
+      'included line',
+      'fresh query line',
+    ]);
+    expect(getState().explore.panes.left!.logsResultChangeSource).toBe('includeAdditionalLogs');
   });
 });
 

@@ -23,12 +23,13 @@ import {
   hasQueryImportSupport,
   LoadingState,
   LogsVolumeType,
+  type PanelData,
   type QueryFixAction,
   type ScopedVars,
   type SupplementaryQueryType,
 } from '@grafana/data';
 import { combinePanelData } from '@grafana/o11y-ds-frontend';
-import { config, getDataSourceInstance } from '@grafana/runtime';
+import { type CorrelationData, config, getDataSourceInstance } from '@grafana/runtime';
 import { type DataQuery } from '@grafana/schema';
 import { notifyApp } from 'app/core/reducers/appNotification';
 import {
@@ -285,14 +286,8 @@ export function addQueryRow(exploreId: string, index: number): ThunkResult<Promi
     dispatch(addQueryRowAction({ exploreId, index, query }));
   };
 }
-/**
- * Cancel running queries
- */
-export function cancelQueries(exploreId: string): ThunkResult<void> {
+function cleanSupplementaryQueries(exploreId: string): ThunkResult<void> {
   return (dispatch, getState) => {
-    dispatch(scanStopAction({ exploreId }));
-    dispatch(cancelQueriesAction({ exploreId }));
-
     const supplementaryQueries = getState().explore.panes[exploreId]!.supplementaryQueries;
     // Cancel all data providers
     for (const type of supplementaryQueryTypes) {
@@ -303,6 +298,29 @@ export function cancelQueries(exploreId: string): ThunkResult<void> {
         dispatch(cleanSupplementaryQueryAction({ exploreId, type }));
       }
     }
+  };
+}
+
+/**
+ * Stop scanning and clear out supplementary queries (logs volume/sample), without touching the main
+ * query's own subscription or loading state - callers that aren't the main query's own thunk (e.g.
+ * loadMore) have no business cancelling it just because they started.
+ */
+function stopScanningAndSupplementaryQueries(exploreId: string): ThunkResult<void> {
+  return (dispatch) => {
+    dispatch(scanStopAction({ exploreId }));
+    dispatch(cleanSupplementaryQueries(exploreId));
+  };
+}
+
+/**
+ * Cancel running queries
+ */
+export function cancelQueries(exploreId: string): ThunkResult<void> {
+  return (dispatch) => {
+    dispatch(scanStopAction({ exploreId }));
+    dispatch(cancelQueriesAction({ exploreId }));
+    dispatch(cleanSupplementaryQueries(exploreId));
   };
 }
 
@@ -782,28 +800,64 @@ function buildIncludedLogsResponse(
   };
 }
 
-// Per-pane chain so an overlapping includeAdditionalLogs call never merges against a stale baseline.
-const includeAdditionalLogsChains = new Map<string, Promise<unknown>>();
+// Per-pane chain so includeAdditionalLogs and loadMore only ever combine their fetched data with the model
+// one at a time, each reading current state at the moment it runs - not at the moment its own fetch started.
+// Only this combine step is queued; fetching itself never waits, so this costs no responsiveness.
+const logsUpdateChains = new Map<string, Promise<unknown>>();
+
+function chainLogsUpdate<T>(exploreId: string, run: () => Promise<T>): Promise<T> {
+  const previousCall = logsUpdateChains.get(exploreId) ?? Promise.resolve();
+  const thisCall: Promise<T> = previousCall
+    .catch(() => undefined)
+    .then(run)
+    .finally(() => {
+      // Only clear this call's own entry - an overlapping call may have already replaced it with a newer one.
+      if (logsUpdateChains.get(exploreId) === thisCall) {
+        logsUpdateChains.delete(exploreId);
+      }
+    });
+  logsUpdateChains.set(exploreId, thisCall);
+  return thisCall;
+}
 
 export const includeAdditionalLogs = (
   options: IncludeAdditionalLogsOptions
 ): ThunkResult<Promise<IncludeAdditionalLogsResult>> => {
-  return (dispatch, getState) => {
+  return async (dispatch, getState) => {
     const { exploreId, frames } = options;
 
-    const run = async (): Promise<IncludeAdditionalLogsResult> => {
+    // Independent of the queue below - correlations don't depend on (and can't go stale relative to) pane state.
+    let correlations: CorrelationData[];
+    let defaultCorrelationEditorDatasource: DataSourceApi | undefined;
+    let showCorrelationEditorLinks: boolean;
+    try {
+      ({ defaultCorrelationEditorDatasource, showCorrelationEditorLinks } = await getCorrelationsData(
+        getState(),
+        exploreId
+      ));
+      correlations = await firstValueFrom(getCorrelations(exploreId));
+    } catch (error) {
+      dispatch(
+        notifyApp(createErrorNotification('Query processing error', error instanceof Error ? error : undefined))
+      );
+      console.error(error);
+      throw error;
+    }
+
+    // Queued so this combine-and-dispatch step never overlaps with loadMore's - both read pane state fresh
+    // at this exact point, so whichever one goes second naturally builds on the other's result.
+    // Queued so this combine-and-dispatch step never overlaps with loadMore's - both read pane state fresh
+    // at this exact point, so whichever one goes second naturally builds on the other's result.
+    return chainLogsUpdate(exploreId, async (): Promise<IncludeAdditionalLogsResult> => {
+      const {
+        queryResponse,
+        absoluteRange,
+        includedAdditionalLogsCount: previousCount = 0,
+      } = getState().explore.panes[exploreId]!;
+      const queries = queryResponse.logsResult?.queries || [];
+
       let data: ExplorePanelData;
       try {
-        const { defaultCorrelationEditorDatasource, showCorrelationEditorLinks } = await getCorrelationsData(
-          getState(),
-          exploreId
-        );
-        const correlations = await firstValueFrom(getCorrelations(exploreId));
-
-        // Read fresh - a stale snapshot here would regress the pane.
-        const { queryResponse, absoluteRange } = getState().explore.panes[exploreId]!;
-        const queries = queryResponse.logsResult?.queries || [];
-
         // Similar to `decorateData` in `runLoadMoreLogsQueries`
         const merged$ = decorateData(
           // This shouldn't be needed after https://github.com/grafana/grafana/issues/57327 is fixed
@@ -824,13 +878,7 @@ export const includeAdditionalLogs = (
         throw error;
       }
 
-      // Re-read fresh to avoid double-counting a stale baseline.
-      const {
-        queryResponse: latestQueryResponse,
-        includedAdditionalLogsCount: previousIncludedAdditionalLogsCount = 0,
-      } = getState().explore.panes[exploreId]!;
-
-      const { response, delta } = buildIncludedLogsResponse(data, latestQueryResponse);
+      const { response, delta } = buildIncludedLogsResponse(data, { logsResult: queryResponse.logsResult });
       if (response) {
         dispatch(
           queryStreamUpdatedAction({
@@ -841,21 +889,8 @@ export const includeAdditionalLogs = (
           })
         );
       }
-      return { addedUniqueLogs: delta, totalUniqueLogs: previousIncludedAdditionalLogsCount + delta };
-    };
-
-    const previousCall = includeAdditionalLogsChains.get(exploreId) ?? Promise.resolve();
-    const thisCall: Promise<IncludeAdditionalLogsResult> = previousCall
-      .catch(() => undefined)
-      .then(run)
-      .finally(() => {
-        // Only clear this call's own entry - an overlapping call may have already replaced it with a newer one.
-        if (includeAdditionalLogsChains.get(exploreId) === thisCall) {
-          includeAdditionalLogsChains.delete(exploreId);
-        }
-      });
-    includeAdditionalLogsChains.set(exploreId, thisCall);
-    return thisCall;
+      return { addedUniqueLogs: delta, totalUniqueLogs: previousCount + delta };
+    });
   };
 };
 
@@ -869,7 +904,9 @@ interface RunLoadMoreLogsQueriesOptions {
 export const runLoadMoreLogsQueries = createAsyncThunk<void, RunLoadMoreLogsQueriesOptions>(
   'explore/runLoadMoreQueries',
   async ({ exploreId, absoluteRange }, { dispatch, getState }) => {
-    dispatch(cancelQueries(exploreId));
+    // Unlike cancelQueries, this doesn't touch the main query's own subscription or loading state -
+    // loadMore has no business cancelling a fetch it didn't start.
+    dispatch(stopScanningAndSupplementaryQueries(exploreId));
 
     const { datasourceInstance, containerWidth, queryResponse } = getState().explore.panes[exploreId]!;
     const { defaultCorrelationEditorDatasource, scopedVars, showCorrelationEditorLinks } = await getCorrelationsData(
@@ -877,8 +914,6 @@ export const runLoadMoreLogsQueries = createAsyncThunk<void, RunLoadMoreLogsQuer
       exploreId
     );
     const correlations$ = getCorrelations(exploreId);
-
-    let newQuerySource: Observable<ExplorePanelData>;
 
     const queries = queryResponse.logsResult?.queries || [];
     const logRefIds = queryResponse.logsFrames.map((frame) => frame.refId);
@@ -919,39 +954,55 @@ export const runLoadMoreLogsQueries = createAsyncThunk<void, RunLoadMoreLogsQuer
 
     dispatch(changeLoadingStateAction({ exploreId, loadingState: LoadingState.Loading }));
 
-    newQuerySource = combineLatest([runRequest(datasourceInstance, transaction.request), correlations$]).pipe(
-      mergeMap(([data, correlations]) => {
-        // For query splitting, otherwise duplicates results
-        if (data.state !== LoadingState.Done) {
-          // While loading, return the previous response and override state, otherwise it's set to Done
-          return of({ ...queryResponse, state: LoadingState.Loading });
-        }
-        // Similar to `decorateData` in `includeAdditionalLogs`
-        return decorateData(
-          // This shouldn't be needed after https://github.com/grafana/grafana/issues/57327 is fixed
-          combinePanelData(queryResponse, data),
-          queryResponse,
-          decorateWithLogsResult({ absoluteRange, queries, deduplicate: true }),
-          logQueries,
-          correlations,
-          showCorrelationEditorLinks,
-          defaultCorrelationEditorDatasource
-        );
-      })
-    );
+    // Fetching is never queued - only combining the result with the model, below, is.
+    let settled = false;
+    const fetched = await new Promise<{ data: PanelData; correlations: CorrelationData[] } | undefined>((resolve) => {
+      combineLatest([runRequest(datasourceInstance, transaction.request), correlations$]).subscribe({
+        next([data, correlations]) {
+          if (data.state !== LoadingState.Done) {
+            return; // still loading - nothing to combine yet
+          }
+          settled = true;
+          resolve({ data, correlations });
+        },
+        error(error) {
+          settled = true;
+          dispatch(notifyApp(createErrorNotification('Query processing error', error)));
+          dispatch(changeLoadingStateAction({ exploreId, loadingState: LoadingState.Error }));
+          console.error(error);
+          resolve(undefined);
+        },
+        complete() {
+          // Covers queries that complete with no response at all (e.g. a noop first query after load).
+          if (!settled) {
+            dispatch(changeLoadingStateAction({ exploreId, loadingState: LoadingState.Done }));
+          }
+          resolve(undefined);
+        },
+      });
+    });
+    if (!fetched) {
+      return;
+    }
 
-    newQuerySource.subscribe({
-      next(data) {
-        dispatch(queryStreamUpdatedAction({ exploreId, response: data, logsResultChangeSource: 'loadMore' }));
-      },
-      error(error) {
-        dispatch(notifyApp(createErrorNotification('Query processing error', error)));
-        dispatch(changeLoadingStateAction({ exploreId, loadingState: LoadingState.Error }));
-        console.error(error);
-      },
-      complete() {
-        dispatch(changeLoadingStateAction({ exploreId, loadingState: LoadingState.Done }));
-      },
+    // Queued so this combine-and-dispatch step never overlaps with includeAdditionalLogs's - both read pane
+    // state fresh at this exact point, so whichever one goes second naturally builds on the other's result.
+    await chainLogsUpdate(exploreId, async () => {
+      const { queryResponse: freshQueryResponse } = getState().explore.panes[exploreId]!;
+      // Similar to `decorateData` in `includeAdditionalLogs`
+      const merged$ = decorateData(
+        // This shouldn't be needed after https://github.com/grafana/grafana/issues/57327 is fixed
+        combinePanelData(freshQueryResponse, fetched.data),
+        freshQueryResponse,
+        decorateWithLogsResult({ absoluteRange, queries, deduplicate: true }),
+        logQueries,
+        fetched.correlations,
+        showCorrelationEditorLinks,
+        defaultCorrelationEditorDatasource
+      );
+      const data = await firstValueFrom(merged$);
+      dispatch(queryStreamUpdatedAction({ exploreId, response: data, logsResultChangeSource: 'loadMore' }));
+      dispatch(changeLoadingStateAction({ exploreId, loadingState: LoadingState.Done }));
     });
   }
 );
