@@ -24,6 +24,7 @@ interface Props<V, D> {
   getValues: () => V[];
   renderCounter: number; // force update of values & render
   orientation: VizOrientation;
+  getLayout?: (count: number) => Pick<Props<V, D>, 'orientation' | 'minVizWidth' | 'minVizHeight'>;
   itemSpacing?: number;
   /** When orientation is set to auto layout items in a grid */
   autoGrid?: boolean;
@@ -38,6 +39,7 @@ export interface VizRepeaterRenderValueProps<V, D = {}> {
   height: number;
   orientation: VizOrientation;
   alignmentFactors: D;
+  index: number;
   /**
    * Total number of values being shown in repeater
    */
@@ -52,11 +54,12 @@ function VizRepeaterComponent<V, D = {}>({
   source,
   getValues,
   renderCounter,
-  orientation,
+  orientation: defaultOrientation,
+  getLayout,
   itemSpacing = 8,
   autoGrid,
-  minVizWidth,
-  minVizHeight,
+  minVizWidth: defaultMinVizWidth,
+  minVizHeight: defaultMinVizHeight,
   maxVizHeight,
 }: Props<V, D>) {
   // Values are only re-requested when source or renderCounter change, so they are stored
@@ -66,6 +69,10 @@ function VizRepeaterComponent<V, D = {}>({
     setState({ values: getValues(), source, renderCounter });
   }
   const { values } = state;
+  const layout = getLayout?.(values.length);
+  const orientation = layout?.orientation ?? defaultOrientation;
+  const minVizWidth = layout ? layout.minVizWidth : defaultMinVizWidth;
+  const minVizHeight = layout ? layout.minVizHeight : defaultMinVizHeight;
 
   if (autoGrid && orientation === VizOrientation.Auto) {
     const grid = calculateGridDimensions(width, height, itemSpacing, values.length);
@@ -103,6 +110,7 @@ function VizRepeaterComponent<V, D = {}>({
             height: itemHeight,
             alignmentFactors,
             orientation,
+            index: i,
             count: values.length,
           })}
         </div>
@@ -148,7 +156,7 @@ function VizRepeaterComponent<V, D = {}>({
       repeaterStyle.scrollbarWidth = 'thin';
       itemStyles.marginBottom = `${itemSpacing}px`;
       vizWidth = width;
-      vizHeight = clamp(defaultVizHeight, minVizHeight ?? 0, maxVizHeight ?? defaultVizHeight);
+      vizHeight = clamp(defaultVizHeight, minVizHeight ?? 0, maxVizHeight ?? Infinity);
       break;
     case VizOrientation.Vertical:
       repeaterStyle.flexDirection = 'row';
@@ -177,6 +185,7 @@ function VizRepeaterComponent<V, D = {}>({
               height: vizHeight,
               alignmentFactors,
               orientation: resolvedOrientation,
+              index,
               count: values.length,
             })}
           </div>

@@ -2,7 +2,7 @@ import { css, cx } from '@emotion/css';
 import { memo, type MouseEventHandler, type ReactNode } from 'react';
 import useMeasure from 'react-use/lib/useMeasure';
 
-import { type DisplayValue, type GrafanaTheme2 } from '@grafana/data';
+import { colorManipulator, type DisplayValue, type GrafanaTheme2 } from '@grafana/data';
 import { clearButtonStyles, useStyles2, useTheme2 } from '@grafana/ui';
 
 import { type StatColors } from '../color/statColors';
@@ -19,6 +19,8 @@ export interface StatLayoutProps {
   className?: string;
   /** Background, stat and label colors. Without it the panel keeps the theme's colors. */
   colors?: Pick<StatColors, 'background' | 'text' | 'label'>;
+  divider?: 'left' | 'top';
+  chartPlacement?: ChartPlacement;
   /** Makes the panel a button, used as the data links menu target. */
   onClick?: MouseEventHandler<HTMLElement>;
   /** Comparison badge: top right on small, below the stat on medium and large. */
@@ -86,13 +88,26 @@ function getChartBox(
 }
 
 export const StatLayout = memo(
-  ({ value, size, format, width, height, className, colors, onClick, comparison, renderChart }: StatLayoutProps) => {
+  ({
+    value,
+    size,
+    format,
+    width,
+    height,
+    className,
+    colors,
+    divider,
+    chartPlacement,
+    onClick,
+    comparison,
+    renderChart,
+  }: StatLayoutProps) => {
     const theme = useTheme2();
     const spec = getTypeSpec(size);
-    const placement = getChartPlacement(size, format);
+    const placement = chartPlacement ?? getChartPlacement(size, format);
     const padding = theme.spacing.gridSize * (size === 'small' ? 1.5 : 2);
     const gap = theme.spacing.gridSize;
-    const styles = useStyles2(getStyles, spec, format, placement, padding, colors);
+    const styles = useStyles2(getStyles, spec, format, placement, padding, colors, divider);
     const [textRef, textSize] = useMeasure<HTMLDivElement>();
 
     const box = getChartBox(placement, size, { width, height }, textSize, padding, gap);
@@ -132,6 +147,7 @@ export const StatLayout = memo(
           className={cx(clearButtonStyles(theme), styles.panel, className)}
           style={{ width, height }}
           data-layout={format}
+          data-divider={divider}
           onClick={onClick}
         >
           {content}
@@ -140,7 +156,12 @@ export const StatLayout = memo(
     }
 
     return (
-      <div className={cx(styles.panel, className)} style={{ width, height }} data-layout={format}>
+      <div
+        className={cx(styles.panel, className)}
+        style={{ width, height }}
+        data-layout={format}
+        data-divider={divider}
+      >
         {content}
       </div>
     );
@@ -154,7 +175,8 @@ const getStyles = (
   format: StatLayoutFormat,
   placement: ChartPlacement,
   padding: number,
-  colors?: Pick<StatColors, 'background' | 'text' | 'label'>
+  colors?: Pick<StatColors, 'background' | 'text' | 'label'>,
+  divider?: 'left' | 'top'
 ) => ({
   panel: css({
     position: 'relative',
@@ -167,6 +189,16 @@ const getStyles = (
     textAlign: 'left',
     color: colors?.text ?? theme.colors.text.primary,
     background: colors?.background,
+    ...(divider && {
+      '&::before': {
+        content: '""',
+        position: 'absolute',
+        zIndex: 2,
+        pointerEvents: 'none',
+        background: colorManipulator.alpha(colors?.text ?? theme.colors.text.primary, 0.16),
+        ...(divider === 'left' ? { left: 0, top: 0, bottom: 0, width: 1 } : { left: 0, right: 0, top: 0, height: 1 }),
+      },
+    }),
   }),
   text: css({
     // Above a backdrop chart, which runs behind the text.
