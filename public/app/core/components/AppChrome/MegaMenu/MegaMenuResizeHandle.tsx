@@ -2,11 +2,12 @@ import { css } from '@emotion/css';
 import { type KeyboardEvent, type PointerEvent, useId, useRef } from 'react';
 
 import { type GrafanaTheme2 } from '@grafana/data';
+import { selectors } from '@grafana/e2e-selectors';
 import { t } from '@grafana/i18n';
 import { reportInteraction } from '@grafana/runtime';
 import { useStyles2 } from '@grafana/ui';
 
-import { clampMenuWidth, DEFAULT_MENU_WIDTH, MAX_MENU_WIDTH, MIN_MENU_WIDTH } from './menuWidth';
+import { clampMenuWidth, DEFAULT_MENU_WIDTH, MIN_MENU_WIDTH } from './menuWidth';
 import { MENU_WIDTH_VARIABLE } from './useApplyMegaMenuWidth';
 
 const KEY_STEP = 16;
@@ -15,6 +16,8 @@ const RESIZING_ATTRIBUTE = 'data-mega-menu-resizing';
 
 interface Props {
   width: number;
+  /** The most the window allows right now. */
+  maxWidth: number;
   onWidthChange: (width: number) => void;
 }
 
@@ -23,7 +26,7 @@ interface Props {
  * on release, so the app doesn't render for every move. Arrow keys step it; Home or a double-click goes back to
  * the default.
  */
-export function MegaMenuResizeHandle({ width, onWidthChange }: Props) {
+export function MegaMenuResizeHandle({ width, maxWidth, onWidthChange }: Props) {
   const styles = useStyles2(getStyles);
   const hintId = useId();
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; width: number } | null>(null);
@@ -100,7 +103,7 @@ export function MegaMenuResizeHandle({ width, onWidthChange }: Props) {
         aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Home"
         aria-describedby={hintId}
         aria-valuemin={MIN_MENU_WIDTH}
-        aria-valuemax={MAX_MENU_WIDTH}
+        aria-valuemax={maxWidth}
         className={styles.handle}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -108,7 +111,7 @@ export function MegaMenuResizeHandle({ width, onWidthChange }: Props) {
         onPointerCancel={onPointerEnd}
         onDoubleClick={reset}
         onKeyDown={onKeyDown}
-        data-testid="mega-menu-resize-handle"
+        data-testid={selectors.components.NavMenu.resizeHandle}
       />
     </>
   );

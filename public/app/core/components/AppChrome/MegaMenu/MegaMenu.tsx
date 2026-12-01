@@ -28,6 +28,7 @@ import { useMegaMenuSectionExtension } from './MegaMenuSectionExtensionPoint';
 import { MegaMenuSkeleton } from './MegaMenuSkeleton';
 import { useNavCustomization } from './hooks';
 import { MENU_WIDTH } from './menuWidth';
+import { useMegaMenuWidth } from './useApplyMegaMenuWidth';
 import { useMegaMenuSectionCollapsed, useMegaMenuSectionSplitter } from './useMegaMenuSectionSplitter';
 
 export interface Props extends DOMAttributes {
@@ -81,6 +82,7 @@ export const MegaMenu = memo(
     const peekAndDock = useFlagGrafanaMegaMenuPeekAndDock();
     const resizable = useFlagGrafanaMegaMenuResizable();
     const fitsResize = useMediaQueryMinWidth('md');
+    const menuWidth = useMegaMenuWidth();
     const showFooter = editMode || (canCustomise && !isLoading) || !peekAndDock;
 
     const handleDockedMenu = () => {
@@ -271,7 +273,11 @@ export const MegaMenu = memo(
       <div data-testid={selectors.components.NavMenu.Menu} ref={ref} {...restProps}>
         <MegaMenuHeader handleDockedMenu={handleDockedMenu} onClose={onClose} />
         {resizable && fitsResize && (
-          <MegaMenuResizeHandle width={state.megaMenuWidth} onWidthChange={chrome.setMegaMenuWidth} />
+          <MegaMenuResizeHandle
+            width={menuWidth.width}
+            maxWidth={menuWidth.max}
+            onWidthChange={chrome.setMegaMenuWidth}
+          />
         )}
         <nav className={cx(styles.content, state.megaMenuDocked && styles.contentDocked)} aria-label={navLabel}>
           <div {...containerProps}>

@@ -10,5 +10,8 @@ export const FIXED_MENU_WIDTH = `${DEFAULT_MENU_WIDTH}px`;
 export const SCOPES_PANEL_WIDTH = '320px';
 
 // The menu leaves at least 60% of the window for the page.
+export const getMaxMenuWidth = (viewportWidth = window.innerWidth): number =>
+  Math.max(MIN_MENU_WIDTH, Math.min(MAX_MENU_WIDTH, Math.round(viewportWidth * 0.4)));
+
 export const clampMenuWidth = (width: number, viewportWidth = window.innerWidth): number =>
-  Math.round(Math.max(MIN_MENU_WIDTH, Math.min(MAX_MENU_WIDTH, viewportWidth * 0.4, width)));
+  Math.round(Math.max(MIN_MENU_WIDTH, Math.min(getMaxMenuWidth(viewportWidth), width)));

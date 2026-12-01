@@ -3,9 +3,9 @@ import { fireEvent, render, screen } from 'test/test-utils';
 import { MegaMenuResizeHandle } from './MegaMenuResizeHandle';
 import { MENU_WIDTH_VARIABLE } from './useApplyMegaMenuWidth';
 
-const setup = (width = 320) => {
+const setup = (width = 320, maxWidth = 560) => {
   const onWidthChange = jest.fn();
-  const { user } = render(<MegaMenuResizeHandle width={width} onWidthChange={onWidthChange} />);
+  const { user } = render(<MegaMenuResizeHandle width={width} maxWidth={maxWidth} onWidthChange={onWidthChange} />);
   return { onWidthChange, user, handle: screen.getByRole('separator', { name: 'Resize menu' }) };
 };
 
@@ -51,6 +51,12 @@ describe('MegaMenuResizeHandle', () => {
     expect(handle).toHaveAttribute('aria-valuetext', '320 pixels wide');
     expect(handle).toHaveAttribute('aria-keyshortcuts', expect.stringContaining('Home'));
     expect(handle).toHaveAccessibleDescription(/arrow keys to resize.*Shift.*Home to reset/);
+  });
+
+  it('announces the most the window allows', () => {
+    const { handle } = setup(320, 400);
+
+    expect(handle).toHaveAttribute('aria-valuemax', '400');
   });
 
   it('steps the width with the arrow keys, and further with Shift', async () => {
