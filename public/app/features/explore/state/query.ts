@@ -286,6 +286,18 @@ export function addQueryRow(exploreId: string, index: number): ThunkResult<Promi
     dispatch(addQueryRowAction({ exploreId, index, query }));
   };
 }
+
+/**
+ * Cancel running queries
+ */
+export function cancelQueries(exploreId: string): ThunkResult<void> {
+  return (dispatch) => {
+    dispatch(scanStopAction({ exploreId }));
+    dispatch(cancelQueriesAction({ exploreId }));
+    dispatch(cleanSupplementaryQueries(exploreId));
+  };
+}
+
 function cleanSupplementaryQueries(exploreId: string): ThunkResult<void> {
   return (dispatch, getState) => {
     const supplementaryQueries = getState().explore.panes[exploreId]!.supplementaryQueries;
@@ -309,17 +321,6 @@ function cleanSupplementaryQueries(exploreId: string): ThunkResult<void> {
 function stopScanningAndSupplementaryQueries(exploreId: string): ThunkResult<void> {
   return (dispatch) => {
     dispatch(scanStopAction({ exploreId }));
-    dispatch(cleanSupplementaryQueries(exploreId));
-  };
-}
-
-/**
- * Cancel running queries
- */
-export function cancelQueries(exploreId: string): ThunkResult<void> {
-  return (dispatch) => {
-    dispatch(scanStopAction({ exploreId }));
-    dispatch(cancelQueriesAction({ exploreId }));
     dispatch(cleanSupplementaryQueries(exploreId));
   };
 }
@@ -801,8 +802,7 @@ function buildIncludedLogsResponse(
 }
 
 // Per-pane chain so includeAdditionalLogs and loadMore only ever combine their fetched data with the model
-// one at a time, each reading current state at the moment it runs - not at the moment its own fetch started.
-// Only this combine step is queued; fetching itself never waits, so this costs no responsiveness.
+// one at a time
 const logsUpdateChains = new Map<string, Promise<unknown>>();
 
 function chainLogsUpdate<T>(exploreId: string, run: () => Promise<T>): Promise<T> {
@@ -844,8 +844,6 @@ export const includeAdditionalLogs = (
       throw error;
     }
 
-    // Queued so this combine-and-dispatch step never overlaps with loadMore's - both read pane state fresh
-    // at this exact point, so whichever one goes second naturally builds on the other's result.
     // Queued so this combine-and-dispatch step never overlaps with loadMore's - both read pane state fresh
     // at this exact point, so whichever one goes second naturally builds on the other's result.
     return chainLogsUpdate(exploreId, async (): Promise<IncludeAdditionalLogsResult> => {
@@ -985,8 +983,7 @@ export const runLoadMoreLogsQueries = createAsyncThunk<void, RunLoadMoreLogsQuer
       return;
     }
 
-    // Queued so this combine-and-dispatch step never overlaps with includeAdditionalLogs's - both read pane
-    // state fresh at this exact point, so whichever one goes second naturally builds on the other's result.
+    // Queued so this combine-and-dispatch step never overlaps with includeAdditionalLogs's
     await chainLogsUpdate(exploreId, async () => {
       const { queryResponse: freshQueryResponse } = getState().explore.panes[exploreId]!;
       // Similar to `decorateData` in `includeAdditionalLogs`
