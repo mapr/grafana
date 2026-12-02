@@ -106,6 +106,49 @@ func TestRawChunkWriter_OnChunk(t *testing.T) {
 		assert.Contains(t, body, `{"refId":"test-ref","error":"test error","errorSource":"source"}`+"\n")
 	})
 
+	t.Run("errorSource without error is omitted", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		writer := NewChunkedHTTPWriter(w)
+		chunk := &pluginv2.QueryChunkedDataResponse{
+			RefId:       "test-ref",
+			Status:      http.StatusUnauthorized,
+			ErrorSource: string(backend.ErrorSourceDownstream),
+		}
+		require.NoError(t, writer.OnChunk(chunk))
+		assert.Equal(t, `{"refId":"test-ref","status":401}`+"\n", w.Body.String())
+	})
+
+	t.Run("escapes quotes and newlines into a single JSONL line", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		writer := NewChunkedHTTPWriter(w)
+		chunk := &pluginv2.QueryChunkedDataResponse{
+			RefId:       "A\"1",
+			FrameId:     "f\n1",
+			Error:       "line1\n\"line2\"",
+			ErrorSource: string(backend.ErrorSourceDownstream),
+			Status:      http.StatusBadRequest,
+		}
+		require.NoError(t, writer.OnChunk(chunk))
+		body := w.Body.String()
+		require.True(t, strings.HasSuffix(body, "\n"))
+		lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+		require.Len(t, lines, 1)
+
+		var got struct {
+			RefID       string `json:"refId"`
+			FrameID     string `json:"frameId"`
+			Error       string `json:"error"`
+			ErrorSource string `json:"errorSource"`
+			Status      int32  `json:"status"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(lines[0]), &got))
+		assert.Equal(t, chunk.RefId, got.RefID)
+		assert.Equal(t, chunk.FrameId, got.FrameID)
+		assert.Equal(t, chunk.Error, got.Error)
+		assert.Equal(t, chunk.ErrorSource, got.ErrorSource)
+		assert.Equal(t, chunk.Status, got.Status)
+	})
+
 	t.Run("chunk with arrow frame", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		writer := NewChunkedHTTPWriter(w)
@@ -156,6 +199,14 @@ func TestRawChunkWriter_WriteError(t *testing.T) {
 			require.Len(t, rsp.Responses["A"].Frames, 1)
 		})
 	}
+
+	t.Run("status-only without error", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		writer := NewChunkedHTTPWriter(recorder)
+		require.NoError(t, writer.WriteError(t.Context(), "A", backend.StatusUnauthorized, nil))
+		require.Equal(t, `{"refId":"A","status":401}`+"\n", recorder.Body.String())
+		require.True(t, recorder.Flushed)
+	})
 }
 
 func TestRawChunkWriter_WriteFrame(t *testing.T) {
@@ -357,6 +408,70 @@ func TestRawChunkWriter_JSONChunksPassThrough(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(lines[i]), &record))
 		require.Equal(t, string(want), string(record.Frame), "line %d", i)
+	}
+}
+
+// TestRawChunkWriter_ForwardsContinuationsWithoutJoining verifies that rawChunkWriter forwards
+// continuation chunks without joining them, preserves meta.continues on the first line of the
+// continuing frame ID, and strips the schema on later chunks of that frame ID when converting Arrow.
+func TestRawChunkWriter_ForwardsContinuationsWithoutJoining(t *testing.T) {
+	fillValue := 0.5
+	series := func(metric string, values ...float64) *data.Field {
+		return data.NewField("value", data.Labels{"metric": metric}, values)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		format backend.DataFrameFormat
+	}{
+		{name: "arrow", format: backend.DataFrameFormat_ARROW},
+		{name: "json", format: backend.DataFrameFormat_JSON},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			httpWriter := NewChunkedHTTPWriter(recorder)
+			sdkWriter := backend.NewChunkedDataWriter(tc.format, httpWriter.OnChunk)
+
+			f1 := data.NewFrame("series", series("c", 1, 2))
+			f2First := data.NewFrame("series", series("a", 40), series("c", 3)).SetMeta(&data.FrameMeta{
+				Continues: &data.FrameContinuation{FrameID: "1", Fields: []int{-1, 0}, FillValue: &fillValue},
+			})
+			f2Next := data.NewFrame("series", series("a", 50), series("c", 4))
+
+			require.NoError(t, sdkWriter.WriteFrame(t.Context(), "A", "1", f1))
+			require.NoError(t, sdkWriter.WriteFrame(t.Context(), "A", "2", f2First))
+			require.NoError(t, sdkWriter.WriteFrame(t.Context(), "A", "2", f2Next))
+
+			lines := strings.Split(strings.TrimSuffix(recorder.Body.String(), "\n"), "\n")
+			require.Len(t, lines, 3)
+
+			type lineRecord struct {
+				FrameID string                     `json:"frameId"`
+				Frame   map[string]json.RawMessage `json:"frame"`
+			}
+			var recs [3]lineRecord
+			for i, line := range lines {
+				require.NoError(t, json.Unmarshal([]byte(line), &recs[i]))
+			}
+			assert.Equal(t, "1", recs[0].FrameID)
+			assert.Contains(t, recs[0].Frame, "schema")
+			assert.Equal(t, "2", recs[1].FrameID)
+			assert.Contains(t, recs[1].Frame, "schema")
+			assert.Contains(t, string(recs[1].Frame["schema"]), `"continues"`)
+			assert.Equal(t, "2", recs[2].FrameID)
+			assert.NotContains(t, recs[2].Frame, "schema")
+
+			rsp, err := AccumulateJSONLines(strings.NewReader(recorder.Body.String()))
+			require.NoError(t, err)
+			want := data.NewFrame("series",
+				series("a", 0.5, 0.5, 40, 50),
+				series("c", 1, 2, 3, 4),
+			)
+			want.RefID = "A"
+			if diff := cmp.Diff(data.Frames{want}, rsp.Responses["A"].Frames, data.FrameTestCompareOptions()...); diff != "" {
+				t.Errorf("joined frame mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
