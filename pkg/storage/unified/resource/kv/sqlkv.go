@@ -556,6 +556,9 @@ func (k *SqlKV) Batch(ctx context.Context, section string, ops []BatchOp) error 
 		if op.Mode != BatchOpDelete && len(op.Value) == 0 {
 			return ErrEmptyValue
 		}
+		if op.Mode == BatchOpCompareAndSwap && len(op.Expected) == 0 {
+			return ErrEmptyValue
+		}
 	}
 
 	qb, err := k.getQueryBuilder(section)
@@ -584,6 +587,8 @@ func (k *SqlKV) Batch(ctx context.Context, section string, ops []BatchOp) error 
 			opErr = k.batchPut(ctx, tx, qb, keyPath, op.Value)
 		case BatchOpDelete:
 			opErr = k.batchDeleteOp(ctx, tx, qb, keyPath)
+		case BatchOpCompareAndSwap:
+			opErr = k.batchCompareAndSwap(ctx, tx, qb, keyPath, op.Expected, op.Value)
 		default:
 			opErr = fmt.Errorf("unknown operation mode: %d", op.Mode)
 		}
@@ -604,6 +609,71 @@ func (k *SqlKV) batchPut(ctx context.Context, conn dbtx, qb *queryBuilder, keyPa
 	query, args := qb.buildUpsertQuery(keyPath, value)
 	_, err := conn.ExecContext(ctx, query, args...)
 	return err
+}
+
+// batchCompareAndSwap updates keyPath's value if it still holds expected. On
+// success it runs a single statement, which never depends on MySQL's
+// clientFoundRows: a swap changes the stored bytes, so MySQL reports the row
+// as affected either way.
+func (k *SqlKV) batchCompareAndSwap(ctx context.Context, conn dbtx, qb *queryBuilder, keyPath string, expected, value []byte) error {
+	var matched bool
+	var err error
+	if bytes.Equal(value, expected) && k.dialect.Name() != "sqlite" {
+		// Locking the row stands in for a swap to the same value: MySQL would
+		// report such an UPDATE as affecting no row, and Postgres would write a
+		// new row version. SQLite has no row locks and updates instead.
+		matched, err = k.lockIfMatches(ctx, conn, qb, keyPath, expected)
+	} else {
+		// SQLite writes first so it waits for the write lock: a transaction that
+		// reads first can't upgrade its lock while another writer commits, and
+		// fails with SQLITE_BUSY instead.
+		matched, err = k.updateIfMatches(ctx, conn, qb, keyPath, expected, value)
+	}
+	if err != nil {
+		return err
+	}
+	if matched {
+		return nil
+	}
+	return k.compareFailure(ctx, conn, qb, keyPath)
+}
+
+func (k *SqlKV) lockIfMatches(ctx context.Context, conn dbtx, qb *queryBuilder, keyPath string, expected []byte) (bool, error) {
+	query, args := qb.buildLockIfMatchesQuery(keyPath, expected)
+	var one int
+	err := conn.QueryRowContext(ctx, query, args...).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (k *SqlKV) updateIfMatches(ctx context.Context, conn dbtx, qb *queryBuilder, keyPath string, expected, value []byte) (bool, error) {
+	query, args := qb.buildCompareAndSwapQuery(keyPath, expected, value)
+	result, err := conn.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+// compareFailure reports why a compare and swap matched no row. MySQL and
+// Postgres lock the read so it sees the latest committed row, not the
+// snapshot of a MySQL repeatable read transaction.
+func (k *SqlKV) compareFailure(ctx context.Context, conn dbtx, qb *queryBuilder, keyPath string) error {
+	query, args := qb.buildExistsQuery(keyPath)
+	if k.dialect.Name() != "sqlite" {
+		query += " FOR UPDATE"
+	}
+	var exists int
+	if err := conn.QueryRowContext(ctx, query, args...).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	return ErrCompareAndSwapFailed
 }
 
 func (k *SqlKV) batchDeleteOp(ctx context.Context, conn dbtx, qb *queryBuilder, keyPath string) error {

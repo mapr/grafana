@@ -23,6 +23,46 @@ func (qb *queryBuilder) buildGetQuery(keyPath string) (string, []interface{}) {
 	return query, []interface{}{keyPath}
 }
 
+// valueMatches compares the value column with placeholder byte for byte.
+func (qb *queryBuilder) valueMatches(placeholder string) string {
+	value := qb.dialect.QuoteIdent("value")
+	switch qb.dialect.Name() {
+	case "mysql":
+		// Text collations ignore case and trailing spaces; binary strings don't.
+		return fmt.Sprintf("CAST(%s AS BINARY) = CAST(%s AS BINARY)", value, placeholder)
+	case "sqlite":
+		return fmt.Sprintf("CAST(%s AS BLOB) = CAST(%s AS BLOB)", value, placeholder)
+	default:
+		// Postgres database default collations are deterministic, which compare
+		// strings equal only when their bytes are equal.
+		return fmt.Sprintf("%s = %s", value, placeholder)
+	}
+}
+
+// buildCompareAndSwapQuery updates a value if it still holds expected.
+func (qb *queryBuilder) buildCompareAndSwapQuery(keyPath string, expected, value []byte) (string, []interface{}) {
+	query := fmt.Sprintf(
+		"UPDATE %s SET %s = %s WHERE %s = %s AND %s",
+		qb.dialect.QuoteIdent(qb.tableName),
+		qb.dialect.QuoteIdent("value"), qb.dialect.Placeholder(1),
+		qb.dialect.QuoteIdent("key_path"), qb.dialect.Placeholder(2),
+		qb.valueMatches(qb.dialect.Placeholder(3)),
+	)
+	return query, []interface{}{value, keyPath, expected}
+}
+
+// buildLockIfMatchesQuery selects and locks a row until the transaction ends
+// if it still holds expected. SQLite does not support it.
+func (qb *queryBuilder) buildLockIfMatchesQuery(keyPath string, expected []byte) (string, []interface{}) {
+	query := fmt.Sprintf(
+		"SELECT 1 FROM %s WHERE %s = %s AND %s FOR UPDATE",
+		qb.dialect.QuoteIdent(qb.tableName),
+		qb.dialect.QuoteIdent("key_path"), qb.dialect.Placeholder(1),
+		qb.valueMatches(qb.dialect.Placeholder(2)),
+	)
+	return query, []interface{}{keyPath, expected}
+}
+
 func (qb *queryBuilder) buildExistsQuery(keyPath string) (string, []interface{}) {
 	query := fmt.Sprintf(
 		"SELECT 1 FROM %s WHERE %s = %s",
