@@ -35,6 +35,7 @@ export type IncludeAdditionalLogsResult =
   { status: 'success'; addedUniqueLogs: number; totalUniqueLogs: number } | { status: 'cancelled' };
 
 type Props = {
+  /** Undefined while Explore is busy; that doesn't cancel an include already subscribed. */
   includeAdditionalLogs?: IncludeAdditionalLogs;
   /** All unique fetched logs */
   logs: LogRowModel[];
